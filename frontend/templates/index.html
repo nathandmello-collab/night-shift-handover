@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Night Shift Handover</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0 auto;max-width:1100px;padding:16px;background:#0f172a;color:#e2e8f0}
+section,.card{background:#1e293b;border-radius:8px;padding:12px;margin-bottom:12px;overflow-x:auto}
+#cards{display:flex;gap:12px;flex-wrap:wrap}.card{flex:1;min-width:140px}.card b{display:block;font-size:24px}
+table{width:100%;border-collapse:collapse}td,th{padding:4px 8px;text-align:left;border-bottom:1px solid #334155}
+.cell{display:inline-block;width:14px;height:14px;margin:1px;border-radius:2px;cursor:pointer}
+.up{background:#22c55e}.down{background:#ef4444}.sleeping{background:#facc15}.missing{background:#64748b}.decommissioned{background:#000}
+#slider{width:100%}#strip{display:flex;height:24px}#strip i{flex:1}
+</style>
+<h1>Night Shift Handover</h1>
+<div id="cards"></div>
+<section><h2>Traffic (GB per 5 minutes)</h2><canvas id="chart" height="80"></canvas></section>
+<section><h2>Cell map over time</h2>
+<p>Grouped by cluster (the data has no coordinates). Green up, red down, yellow sleeping, grey no record, black decommissioned.</p>
+<input id="slider" type="range" min="0" value="0"><p id="time"></p><div id="map"></div>
+<h3 id="picked">Click a cell for its 48-hour timeline</h3><div id="strip"></div></section>
+<section><h2>Sleeping-cell suspects</h2><table id="suspects"></table></section>
+<section><h2>Incidents</h2><table id="incidents"></table></section>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const get = async url => (await (await fetch(url)).json()).data;
+const ist = t => new Date(t).toLocaleString("en-IN", {timeZone: "Asia/Kolkata"}) + " IST";
+const table = (id, head, body) => $(id).innerHTML =
+  "<tr><th>" + head.join("</th><th>") + "</th></tr>" +
+  body.map(r => "<tr><td>" + r.join("</td><td>") + "</td></tr>").join("");
+
+async function showMap(ts) {
+  $("time").textContent = ist(ts);
+  let html = "", last = "";
+  for (const c of await get("/api/map?ts=" + ts)) {
+    if (c.cluster !== last) { html += "<div>" + c.cluster + "</div>"; last = c.cluster; }
+    html += `<span class="cell ${c.state}" data-id="${c.cell_id}" title="${c.cell_id}: ${c.state}"></span>`;
+  }
+  $("map").innerHTML = html;
+}
+
+$("map").onclick = async e => {
+  const id = e.target.dataset.id;
+  if (!id) return;
+  $("picked").textContent = id + " availability, 48 hours";
+  $("strip").innerHTML = (await get("/api/cell/" + id)).map(r =>
+    `<i class="${r.avail_sec === 0 ? "down" : "up"}" title="${ist(r.ts)}"></i>`).join("");
+};
+
+async function start() {
+  const s = await get("/api/summary");
+  $("cards").innerHTML = [["Cells", s.cells], ["Traffic GB", s.traffic_gb.toFixed(2)],
+    ["Incidents", s.incidents], ["Unplanned", s.unplanned], ["Planned", s.incidents - s.unplanned],
+    ["Mean PRB %", s.average_prb.toFixed(2)]]
+    .map(([k, v]) => `<div class="card">${k}<b>${v}</b></div>`).join("");
+  table("incidents", ["Site", "Start", "End", "Cells", "Type"], (await get("/api/incidents"))
+    .map(i => [i.site_id, ist(i.start_utc), ist(i.end_utc), i.cells, i.kind]));
+  table("suspects", ["Cell", "From", "To", "Traffic GB (day 1 → 2)", "Users", "Calls", "Available s"],
+    (await get("/api/suspects")).map(x => [x.cell_id, ist(x.start_utc), ist(x.end_utc),
+      `${(x.day1_bytes / 1e9).toFixed(1)} → ${(x.day2_bytes / 1e9).toFixed(1)}`,
+      `${x.day1.users.toFixed(0)} → ${x.day2.users.toFixed(0)}`,
+      `${x.day1.calls.toFixed(0)} → ${x.day2.calls.toFixed(0)}`, x.day2.avail.toFixed(0)]));
+  const times = s.traffic.map(t => t.ts);
+  $("slider").max = times.length - 1;
+  $("slider").onchange = e => showMap(times[e.target.value]);
+  showMap(times[0]);
+  if (window.Chart) new Chart($("chart"), {type: "line", data: {labels: times.map(ist),
+    datasets: [{label: "GB", data: s.traffic.map(t => t.gb), pointRadius: 0}]}});
+}
+start();
+</script>
